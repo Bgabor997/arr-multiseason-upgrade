@@ -21,7 +21,7 @@ multi-season grab: Sonarr never grabs a multi-season pack by itself. For series 
   GRAB_MIN_SHARE missing (or not in LANGUAGE) it runs one season search and grabs the best pack that covers two such
   seasons, at least GRAB_MIN_SHARE of whose episodes are wanted, rejected only for multi-season reasons.
 """
-import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, sys, time, traceback, urllib.error, urllib.parse, urllib.request
 
 env = os.environ.get
 flag = lambda name, default: env(name, default).lower() in ("1", "true", "yes")
@@ -30,6 +30,9 @@ APPS = {app: v for app, v in APPS.items() if all(v)}
 STATE = env("STATE_FILE", "/data/state.json")
 INTERVAL = int(env("INTERVAL", "600"))
 DRY_RUN = flag("DRY_RUN", "false")
+VERSION = env("VERSION", "dev")  # set by the image build
+WEBHOOK = env("DISCORD_WEBHOOK_URL", "")
+NOTIFY_AFTER = int(env("NOTIFY_AFTER", "3"))  # consecutive failed runs before a Discord alert (apps restart at night)
 LANGUAGE = env("LANGUAGE", "")  # Sonarr/Radarr language name, e.g. Hungarian
 LANGUAGE_AUDIO = env("LANGUAGE_AUDIO", "").lower()  # also counts as LANGUAGE if in the file's audio tracks, e.g. hun
 RELEASE_RE = re.compile(env("RELEASE_REGEX"), re.I) if env("RELEASE_REGEX") else None  # e.g. (?<![a-z])hun(?![a-z])
@@ -54,6 +57,18 @@ MULTI_OK_RE = re.compile(r"is larger than maximum allowed")
 
 def log(msg):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), ("[dry-run] " if DRY_RUN else "") + msg, flush=True)
+
+
+def notify(msg):
+    log(msg)
+    if not WEBHOOK:
+        return
+    req = urllib.request.Request(WEBHOOK, data=json.dumps({"content": f"**arr-multiseason-upgrade {VERSION}**: {msg}"[:2000]}).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": f"arr-multiseason-upgrade/{VERSION}"})
+    try:
+        urllib.request.urlopen(req, timeout=30).close()
+    except (urllib.error.URLError, TimeoutError) as e:
+        log(f"Discord notification failed: {e}")
 
 
 def api(app, path, body=None):
@@ -162,7 +177,7 @@ def existing_files(series_id):
 
 
 def import_packs(state):
-    done = set(state.setdefault("imported", []))
+    done, failed = set(state.setdefault("imported", [])), []
     since = time.time() - IMPORT_DAYS * 86400
     grabs = {}
     for h in api("sonarr", "history?page=1&pageSize=1000&eventType=1&sortKey=date&sortDirection=descending")["records"]:
@@ -206,12 +221,14 @@ def import_packs(state):
                 time.sleep(30)
                 cmd = api("sonarr", f"command/{cmd['id']}")
             if cmd["status"] != "completed":
-                log(f"{g['sourceTitle']}: ManualImport {cmd['status']}: {cmd.get('message')}, retrying next run")
+                failed.append(f"{g['sourceTitle']}: ManualImport {cmd['status']}: {cmd.get('message')}")
                 continue
         log(f"{g['sourceTitle']}: {len(items)} files imported")
         if not DRY_RUN:
             done.add(did)
     state["imported"] = sorted(done)
+    if failed:  # retried next run; raised so a lasting failure gets reported
+        raise RuntimeError("; ".join(failed))
 
 
 # --- multi-season grab ---------------------------------------------------------------------------------------------
@@ -303,14 +320,21 @@ def main():
         sys.exit("config error: UPGRADE_ENABLED needs LANGUAGE")
     if not jobs():
         sys.exit("config error: nothing to do (import and grab need Sonarr, or set UPGRADE_ENABLED)")
-    log(f"started: apps={','.join(APPS)} language={LANGUAGE or '-'} jobs={','.join(j.__name__ for j, _ in jobs())} "
-        f"interval={INTERVAL}s")
+    log(f"started {VERSION}: apps={','.join(APPS)} language={LANGUAGE or '-'} "
+        f"jobs={','.join(j.__name__ for j, _ in jobs())} interval={INTERVAL}s notify={'on' if WEBHOOK else 'off'}")
+    fails = 0
     while True:
         state = load_state()
         try:
             run_once(state)
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:  # app restarting
-            log(f"app not reachable, run skipped: {e}")
+            if fails >= NOTIFY_AFTER:
+                notify(f"recovered after {fails} failed runs")
+            fails = 0
+        except Exception as e:  # keep running: an app restart or a bad item must not stop the loop
+            fails += 1
+            log(f"run failed ({fails}): {e}\n{traceback.format_exc()}")
+            if fails == NOTIFY_AFTER:
+                notify(f"{fails} runs failed in a row, last error: {type(e).__name__}: {e}")
         if "--once" in sys.argv:
             return
         time.sleep(INTERVAL)

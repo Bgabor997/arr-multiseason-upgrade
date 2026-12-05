@@ -28,7 +28,7 @@ download folders needed. One small Python script, standard library only.
 ```yaml
 services:
   arr-multiseason-upgrade:
-    image: ghcr.io/bgabor997/arr-multiseason-upgrade:latest
+    image: ghcr.io/bgabor997/arr-multiseason-upgrade:1
     restart: unless-stopped
     environment:
       SONARR_URL: http://sonarr:8989
@@ -41,6 +41,7 @@ services:
       QUALITY_PROFILE_REGEX: ^Hungarian
       UPGRADE_ENABLED: "true"
       GRAB_ENABLED: "true"
+      DISCORD_WEBHOOK_URL: https://discord.com/api/webhooks/...  # optional
       DRY_RUN: "true"  # first look at the log, then remove
     volumes:
       - ./data:/data  # state: what was searched/imported/grabbed (runs as uid 65534, make it writable)
@@ -60,6 +61,8 @@ Try it once without the loop: `docker run --rm -e ... ghcr.io/bgabor997/arr-mult
 | `QUALITY_PROFILE_REGEX` | empty (all) | Only series/movies on quality profiles whose name matches. |
 | `INTERVAL` | `600` | Seconds between runs (import runs every time). |
 | `DRY_RUN` | `false` | Log only, change nothing. |
+| `DISCORD_WEBHOOK_URL` | empty | If set, a Discord message after `NOTIFY_AFTER` failed runs in a row, and one when it recovers. |
+| `NOTIFY_AFTER` | `3` | Consecutive failed runs before the alert (a nightly app restart costs one run). |
 | `UPGRADE_ENABLED` | `false` | Language upgrade job. Needs `LANGUAGE`. |
 | `UPGRADE_INTERVAL` | `86400` | Seconds between upgrade runs. |
 | `UPGRADE_EPISODES`, `UPGRADE_MOVIES` | `20`, `10` | Items searched per upgrade run (spares your indexers). |
@@ -71,6 +74,11 @@ Try it once without the loop: `docker run --rm -e ... ghcr.io/bgabor997/arr-mult
 | `GRAB_PER_RUN` | `5` | Series searched per grab run (one season search each). |
 | `GRAB_MIN_SHARE` | `0.5` | Share of a season / of a pack's episodes that must be wanted. |
 | `STATE_FILE` | `/data/state.json` | State file. |
+
+## Versions
+
+Every release is a git tag `vX.Y.Z` with a [GitHub release](../../releases) and the image tags `X.Y.Z`, `X.Y` and `X`.
+`latest` is the newest build of `main`. Pin `X` (e.g. `:1`) to get fixes without breaking changes.
 
 ## Notes
 
