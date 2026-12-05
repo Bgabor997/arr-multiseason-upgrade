@@ -1,7 +1,7 @@
-# arr-language-upgrade
+# arr-multiseason-upgrade
 
-Keeps Sonarr and Radarr upgrading until a file in **your language** exists, and makes **multi-season packs**
-(`Show.S01-S09...`) actually work in Sonarr v4. Talks to the apps over their API only: no access to your media or
+Makes **multi-season packs** (`Show.S01-S09...`) actually work in Sonarr v4 (import every season, and grab such
+packs when whole seasons are missing), and keeps Sonarr and Radarr **upgrading until a file in your language** exists. Talks to the apps over their API only: no access to your media or
 download folders needed. One small Python script, standard library only.
 
 ## Why
@@ -27,8 +27,8 @@ download folders needed. One small Python script, standard library only.
 
 ```yaml
 services:
-  arr-language-upgrade:
-    image: ghcr.io/bgabor997/arr-language-upgrade:latest
+  arr-multiseason-upgrade:
+    image: ghcr.io/bgabor997/arr-multiseason-upgrade:latest
     restart: unless-stopped
     environment:
       SONARR_URL: http://sonarr:8989
@@ -46,7 +46,7 @@ services:
       - ./data:/data  # state: what was searched/imported/grabbed (runs as uid 65534, make it writable)
 ```
 
-Try it once without the loop: `docker run --rm -e ... ghcr.io/bgabor997/arr-language-upgrade --once`.
+Try it once without the loop: `docker run --rm -e ... ghcr.io/bgabor997/arr-multiseason-upgrade --once`.
 
 ## Settings
 
