@@ -79,6 +79,19 @@ def api(app, path, body=None):
         return json.load(r)
 
 
+def grab(r, grabbed):
+    """Send a release to the download client. False if that failed, so that one bad release does not stop the run."""
+    if DRY_RUN:
+        return True
+    try:
+        api("sonarr", "release", {"guid": r["guid"], "indexerId": r["indexerId"]})
+    except urllib.error.HTTPError as e:  # e.g. 500 when qBittorrent already has the torrent (409)
+        log(f"sonarr: could not grab {r['title']}: {e}")
+        return False
+    grabbed.append(r["guid"])  # never the same pack again
+    return True
+
+
 def in_language(f):
     """File or manual import item is in LANGUAGE: tag, audio track, or RELEASE_REGEX in the scene name (a release
     with a badly tagged mkv would otherwise be grabbed again and again)."""
@@ -121,15 +134,16 @@ def foreign_episodes(series):
 
 # --- upgrade -------------------------------------------------------------------------------------------------------
 
-def season_pack(releases):
-    """Best full-season release in RELEASE_REGEX held back only by "the existing file is good enough" rejections."""
+def season_pack(releases, grabbed):
+    """Best full-season release in RELEASE_REGEX held back only by "the existing file is good enough" rejections.
+    Not one grabbed before: a pack without the finale would be downloaded again and again."""
     ok = [r for r in releases if r.get("fullSeason") and RELEASE_RE and RELEASE_RE.search(r["title"])
-          and all(x.startswith("Existing file") for x in r.get("rejections") or [])]
+          and r["guid"] not in grabbed and all(x.startswith("Existing file") for x in r.get("rejections") or [])]
     return max(ok, key=lambda r: r.get("customFormatScore") or 0, default=None)
 
 
 def upgrade(state):
-    seen = state.setdefault("upgrade_searched", {})
+    seen, grabbed = state.setdefault("upgrade_searched", {}), state.setdefault("grabbed", [])
     for app in APPS:
         if app == "radarr":
             ids = profiles("radarr")
@@ -141,10 +155,8 @@ def upgrade(state):
         search = []
         for k in keys:
             e = found[k]
-            r = e.get("finale") and season_pack(api("sonarr", f"release?seriesId={e['seriesId']}&seasonNumber={e['seasonNumber']}"))
-            if r:
-                if not DRY_RUN:
-                    api("sonarr", "release", {"guid": r["guid"], "indexerId": r["indexerId"]})
+            r = e.get("finale") and season_pack(api("sonarr", f"release?seriesId={e['seriesId']}&seasonNumber={e['seasonNumber']}"), grabbed)
+            if r and grab(r, grabbed):
                 log(f"sonarr: grabbed season pack for a finale: {r['title']}")
             else:
                 search.append(e["id"])
@@ -276,10 +288,7 @@ def grab_packs(state):
             log(f"sonarr: season search for series {sid} skipped: {e}")
             continue
         r = multi_pack(rels, multi[sid], set(grabbed))
-        if r:
-            if not DRY_RUN:
-                api("sonarr", "release", {"guid": r["guid"], "indexerId": r["indexerId"]})
-                grabbed.append(r["guid"])  # never the same pack again
+        if r and grab(r, grabbed):
             log(f"sonarr: grabbed multi-season pack: {r['title']}")
 
 
@@ -341,7 +350,7 @@ def main():
 
 
 def selftest():
-    global LANGUAGE, LANGUAGE_AUDIO, RELEASE_RE, DOWNLOADS
+    global LANGUAGE, LANGUAGE_AUDIO, RELEASE_RE, DOWNLOADS, api
     DOWNLOADS = "/downloads/"
     for t in ("How.I.Met.Your.Mother.S01-S09.COMPLETE.720p.MIXED.HUN.ENG-MIXGROUP", "Show S01 - S03 1080p", "X.S1-5.HUN"):
         assert MULTI_RE.search(t), t
@@ -370,12 +379,21 @@ def selftest():
     assert not in_language({"languages": E, "sceneName": "Some.Hunter.2020.720p"})
 
     ex = "Existing file meets cutoff: 720p"
-    rels = [{"title": "X.S03.720p.WEB-DL.HUN.ENG-PTHD", "fullSeason": True, "rejections": [ex], "customFormatScore": 18},
-            {"title": "X.S03.2160p.WEB-DL.HUN.ENG-PTHD", "fullSeason": True, "rejections": ["WEBDL-2160p is not wanted in profile", ex]},
-            {"title": "X.S03.720p.WEB-DL-FLUX", "fullSeason": True, "rejections": []},
-            {"title": "X.S03E10.720p.HUN-No1", "fullSeason": False, "rejections": []}]
-    assert season_pack(rels)["title"] == "X.S03.720p.WEB-DL.HUN.ENG-PTHD"
-    assert season_pack(rels[1:]) is None
+    rels = [{"title": "X.S03.720p.WEB-DL.HUN.ENG-PTHD", "guid": "a", "fullSeason": True, "rejections": [ex], "customFormatScore": 18},
+            {"title": "X.S03.2160p.WEB-DL.HUN.ENG-PTHD", "guid": "b", "fullSeason": True, "rejections": ["WEBDL-2160p is not wanted in profile", ex]},
+            {"title": "X.S03.720p.WEB-DL-FLUX", "guid": "c", "fullSeason": True, "rejections": []},
+            {"title": "X.S03E10.720p.HUN-No1", "guid": "d", "fullSeason": False, "rejections": []}]
+    assert season_pack(rels, [])["title"] == "X.S03.720p.WEB-DL.HUN.ENG-PTHD"
+    assert season_pack(rels, ["a"]) is None
+    assert season_pack(rels[1:], []) is None
+
+    real_api, grabbed, rel = api, [], {"title": "X", "guid": "a", "indexerId": 1}
+    def api(*_):
+        raise urllib.error.HTTPError("", 500, "Internal Server Error", {}, None)
+    assert not grab(rel, grabbed) and grabbed == []
+    api = lambda *_: {}
+    assert grab(rel, grabbed) and grabbed == ["a"]
+    api = real_api
 
     mr = ["Multi-season releases are not supported", "141.6 GB is larger than maximum allowed 67.1 GB (for 22x 550min)",
           "Existing file meets cutoff: 720p", "Episode wasn't requested: 1x1-22", "Wrong season"]
@@ -394,7 +412,7 @@ def selftest():
     assert multi_pack([dict(packs[0], rejections=mr + ["Release in queue already meets cutoff: HDTV-720p v1"])], himym, set()) is None
     RELEASE_RE = None  # no release filter: the English pack with the higher score wins; no finale season packs
     assert multi_pack(packs, himym, set())["guid"] == "c"
-    assert season_pack(rels) is None
+    assert season_pack(rels, []) is None
 
     ser = [{"id": 1, "seasons": [{"seasonNumber": 0, "statistics": {"totalEpisodeCount": 3}},
                                  {"seasonNumber": 1, "statistics": {"totalEpisodeCount": 4}},
